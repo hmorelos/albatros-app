@@ -425,7 +425,6 @@ async function genPDFReservacion(id){
       var i=rsvps.findIndex(function(x){return x.id===id;});
       if(i>=0){rsvps[i].pdfLink=result.link;sv("rsvp_v6",rsvps);}
       if(btn){btn.textContent="PDF generado";btn.disabled=false;}
-      window.open(result.link,"_blank");
     } else throw new Error(result.error||"Error");
   } catch(e){
     alert("Error: "+e.message);
