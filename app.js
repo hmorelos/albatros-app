@@ -222,11 +222,25 @@ function renderCal(){
         cls="dc dc-free";
       }
       var tip=l?(lData.huesped+(lData.precio?" - $"+lData.precio.toLocaleString("es-MX"):"")):(isAp?"Apartado":ic?"Airbnb":"");
-      cc+="<div class=\""+cls+(isH?" dc-today":"")+"\" style=\""+st+"\" "+(tip?"data-tip=\""+tip+"\" onmouseenter=\"showTip(event,this)\" onmouseleave=\"hideTip()\"":"")+">"+(isH?"<b>"+day+"</b>":day)+"</div>";
+      cc+="<div class=\""+cls+(isH?" dc-today":"")+"\" style=\""+st+"\" "+(tip?"data-tip=\""+tip+"\" onmouseenter=\"showTip(event,this)\" onmouseleave=\"hideTip()\"":"")+(l&&!isAp?" onclick=\"irAReserva('"+lData.id+"')\" role=\"button\" title=\"Ver reserva\"":"")+">"+(isH?"<b>"+day+"</b>":day)+"</div>";
     }
     var sb=dep.ical?(dep.icalS?"<span style=\"font-size:10px;padding:2px 7px;border-radius:100px;background:var(--sg);color:var(--s)\">Sync OK</span>":"<span style=\"font-size:10px;padding:2px 7px;border-radius:100px;background:var(--bg2);color:var(--text3)\">Sin sync</span>"):"<span style=\"font-size:10px;padding:2px 7px;border-radius:100px;background:var(--bg2);color:var(--text3)\">Sin iCal</span>";
     return "<div class=\"dep-cal\"><div class=\"dep-name-row\"><div style=\"display:flex;align-items:center;gap:6px\"><div class=\"dep-dot\" style=\"background:"+dep.color+"\"></div>"+dep.nom+"</div>"+sb+"</div><div class=\"dh\">"+hh+"</div><div class=\"dg\">"+cc+"</div></div>";
   }).join("");
+}
+// Clic en un dia reservado del calendario: abre la lista y lleva a esa reserva
+function irAReserva(id){
+  hideTip();
+  ["fil-dep","fil-est","fil-pago","fil-msg"].forEach(function(k){var el=document.getElementById(k);if(el)el.value="todos";});
+  goTab("rsvp");
+  renderRsvp();
+  setTimeout(function(){
+    var card=document.getElementById("rsvp-"+id);
+    if(!card)return;
+    card.scrollIntoView({behavior:"smooth",block:"center"});
+    card.classList.add("rv-hl");
+    setTimeout(function(){card.classList.remove("rv-hl");},2500);
+  },60);
 }
 function showTip(e,el){if(!el.dataset.tip)return;var t=document.getElementById("tip");t.textContent=el.dataset.tip;t.style.display="block";t.style.left=(e.clientX-60)+"px";t.style.top=(e.clientY-34)+"px";}
 function hideTip(){document.getElementById("tip").style.display="none";}
