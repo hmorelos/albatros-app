@@ -140,9 +140,110 @@ function setSyncBar(msg,bg,color,hideMs){
     setSyncBar._t=setTimeout(function(){bar.style.display="none";},hideMs);
   }
 }
+// ===== Reservas: la hoja (base de datos) manda =====
+// La app ya no sube su lista completa. Guarda solo los cambios hechos en este
+// dispositivo (alta, edicion, borrado) y, al sincronizar, lee primero la hoja,
+// aplica encima esos cambios y sube el resultado. Asi, lo que se corrija
+// directo en la hoja no se pierde.
+const RSVP_SNAP_KEY="alb_rsvp_snap_v1"; // ultima copia leida de la hoja
+const RSVP_OPS_KEY="alb_rsvp_ops_v1";   // cambios locales aun no subidos
+function rsvpStamp(r){return r&&r.updatedAt?new Date(r.updatedAt).getTime():(r&&r.creado?new Date(r.creado).getTime():0);}
+function getRsvpOps(){
+  var o=ld(RSVP_OPS_KEY,null);
+  if(!o||typeof o!=="object")o={};
+  if(!o.up||typeof o.up!=="object"||Array.isArray(o.up))o.up={};
+  if(!Array.isArray(o.del))o.del=[];
+  return o;
+}
+function setRsvpOps(o){try{localStorage.setItem(RSVP_OPS_KEY,JSON.stringify(o));}catch(e){}}
+function rsvpOpsVacias(o){return !Object.keys(o.up).length&&!o.del.length;}
+function setRsvpSnap(list){try{localStorage.setItem(RSVP_SNAP_KEY,JSON.stringify(list));}catch(e){}}
+function registrarCambiosRsvp(list){
+  var snap=ld(RSVP_SNAP_KEY,null);
+  if(!Array.isArray(snap))return; // aun no se ha leido la hoja: no se registra nada para no pisarla
+  var ops=getRsvpOps(),now=new Date().toISOString(),snapMap={},localIds={};
+  snap.forEach(function(r){if(r&&r.id)snapMap[r.id]=r;});
+  (Array.isArray(list)?list:[]).forEach(function(r){
+    if(!reservaValida(r))return;
+    localIds[r.id]=true;
+    var s=snapMap[r.id];
+    if(s&&JSON.stringify(s)===JSON.stringify(r))return;
+    if(!s||(s.updatedAt||"")===(r.updatedAt||""))r.updatedAt=now;
+    ops.up[r.id]=JSON.parse(JSON.stringify(r));
+    ops.del=ops.del.filter(function(id){return id!==r.id;});
+  });
+  Object.keys(snapMap).forEach(function(id){
+    if(!localIds[id]){delete ops.up[id];if(ops.del.indexOf(id)<0)ops.del.push(id);}
+  });
+  setRsvpOps(ops);
+}
+function applyRsvpOps(remote,ops){
+  var order=[],map={};
+  (Array.isArray(remote)?remote:[]).forEach(function(r){if(reservaValida(r)&&!map[r.id]){map[r.id]=r;order.push(r.id);}});
+  Object.keys(ops.up).forEach(function(id){
+    var op=ops.up[id],cur=map[id];
+    if(!reservaValida(op))return;
+    if(!cur){map[id]=op;order.push(id);}
+    else if(rsvpStamp(op)>=rsvpStamp(cur))map[id]=op;
+  });
+  ops.del.forEach(function(id){delete map[id];});
+  return order.filter(function(id){return map[id];}).map(function(id){return map[id];});
+}
+var rsvpSyncTimer=null;
 function sv(k,v){
+  if(k==="rsvp_v6")registrarCambiosRsvp(v);
   try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}
   if(SYNC_TAB_MAP[k])setPendingSync(k);
+  if(k==="rsvp_v6"){
+    if(rsvpSyncTimer)clearTimeout(rsvpSyncTimer);
+    rsvpSyncTimer=setTimeout(function(){rsvpSyncTimer=null;syncTab("rsvp_v6",null,{quiet:true});},1500);
+  }
+}
+async function syncReservas(opts){
+  opts=opts||{};
+  var quiet=!!opts.quiet;
+  var ops=getRsvpOps();
+  if(rsvpOpsVacias(ops)){clearPendingSync("rsvp_v6");return true;}
+  if(opts.keepalive)return false; // al cerrar la app no se sube: los cambios quedan guardados para la siguiente vez
+  if(!quiet)setSyncBar("Guardando cambios...","var(--ig)","var(--i)");
+  try{
+    var ok=false,merged=null;
+    for(var attempt=0;attempt<SYNC_BACKOFF_MS.length;attempt++){
+      if(attempt>0)await delay(SYNC_BACKOFF_MS[attempt-1]);
+      var resp=await fetch(DB_URL+"?action=getAll");
+      if(!resp.ok)continue;
+      var all=await resp.json();
+      if(!reservasRemotasValidas(all.reservas))continue;
+      merged=applyRsvpOps(all.reservas,ops);
+      var usedChunks=false;
+      if(chunkSyncEnabled()&&merged.length>RSVP_CHUNK_SIZE){
+        var chunkRes=await sendReservasInChunks(merged,false);
+        if(chunkRes.ok){await delay(700);usedChunks=await backendReservasCoinciden(merged);}
+      }
+      if(!usedChunks){
+        var res=await sendSyncRequest("reservas",merged,false);
+        if(!res.ok)continue;
+        await delay(650);
+        if(!(await backendReservasCoinciden(merged)))continue;
+      }
+      ok=true;break;
+    }
+    if(!ok)throw new Error("Verificacion remota fallida");
+    // Quitar de pendientes solo lo que se subio; lo editado durante la subida se queda
+    var ops2=getRsvpOps();
+    Object.keys(ops.up).forEach(function(id){if(ops2.up[id]&&JSON.stringify(ops2.up[id])===JSON.stringify(ops.up[id]))delete ops2.up[id];});
+    ops2.del=ops2.del.filter(function(id){return ops.del.indexOf(id)<0;});
+    setRsvpOps(ops2);
+    setRsvpSnap(merged);
+    rsvps=applyRsvpOps(merged,ops2);
+    try{localStorage.setItem("rsvp_v6",JSON.stringify(rsvps));}catch(e){}
+    if(rsvpOpsVacias(ops2))clearPendingSync("rsvp_v6");
+    if(!quiet)setSyncBar("Cambios sincronizados","var(--sg)","var(--s)",1800);
+    return true;
+  }catch(e){
+    if(!quiet)setSyncBar("No se pudo sincronizar. Los cambios quedaron guardados en este dispositivo y se subiran despues.","var(--wg)","var(--w)");
+    return false;
+  }
 }
 function chunkList(list,size){
   var out=[];
@@ -188,6 +289,7 @@ async function sendReservasInChunks(data,keepalive){
 async function runSyncTab(k,v,opts){
   const t=SYNC_TAB_MAP[k];if(!t)return false;
   opts=opts||{};
+  if(k==="rsvp_v6")return syncReservas(opts);
   var verify=opts.verify!==false;
   var keepalive=!!opts.keepalive;
   var quiet=!!opts.quiet;
@@ -269,8 +371,10 @@ async function cargarSheets(){
     const r=await fetch(DB_URL+"?action=getAll");const all=await r.json();
     if(Array.isArray(all.departamentos)&&!hasPendingSync("deps_v6"))deps=all.departamentos.map(function(d){return normDep(d);});
     if(reservasRemotasValidas(all.reservas)){
-      var localRsvps=ld("rsvp_v6",rsvps);
-      rsvps=mergeReservasByUpdatedAt(all.reservas,localRsvps);
+      // La hoja manda; encima solo se aplican los cambios de este dispositivo que no se han subido
+      var remotas=all.reservas.filter(reservaValida);
+      setRsvpSnap(remotas);
+      rsvps=applyRsvpOps(remotas,getRsvpOps());
     } else if(all.reservas!==undefined){
       setSyncBar("Backend invalido: reservas no regreso una lista.","var(--wg)","var(--w)");
     }

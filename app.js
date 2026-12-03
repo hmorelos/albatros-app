@@ -1098,7 +1098,7 @@ function importarRespaldoLocal(ev){
     try{
       var data=JSON.parse(reader.result||"{}");
       if(Array.isArray(data.deps_v6))deps=data.deps_v6.map(function(d){return normDep(d);});
-      if(Array.isArray(data.rsvp_v6))rsvps=mergeReservasByUpdatedAt(rsvps,data.rsvp_v6);
+      if(Array.isArray(data.rsvp_v6)){rsvps=mergeReservasByUpdatedAt(rsvps,data.rsvp_v6);registrarCambiosRsvp(rsvps);}
       if(Array.isArray(data.egr_v6))egrs=data.egr_v6;
       if(Array.isArray(data.apart_v6))aparts=data.apart_v6;
       if(data.usr_v6!==undefined)usrs=normalizeUsers(data.usr_v6);
