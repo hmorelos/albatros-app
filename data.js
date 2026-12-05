@@ -158,6 +158,20 @@ function getRsvpOps(){
 function setRsvpOps(o){try{localStorage.setItem(RSVP_OPS_KEY,JSON.stringify(o));}catch(e){}}
 function rsvpOpsVacias(o){return !Object.keys(o.up).length&&!o.del.length;}
 function setRsvpSnap(list){try{localStorage.setItem(RSVP_SNAP_KEY,JSON.stringify(list));}catch(e){}}
+// Candado: si a la hoja le faltan varias reservas que ya tenia la ultima vez (y que este dispositivo no borro),
+// se considera incompleta (por ejemplo, una subida cortada) y no se toma como buena ni se escribe encima.
+var HOJA_MAX_FALTANTES=3;
+function hojaIncompleta(remote,ops){
+  var snap=ld(RSVP_SNAP_KEY,null);
+  if(!Array.isArray(snap)||!Array.isArray(remote))return false;
+  var ids={};remote.forEach(function(r){if(r&&r.id)ids[r.id]=true;});
+  var borradas=(ops&&Array.isArray(ops.del))?ops.del:[];
+  var faltan=snap.filter(function(r){return r&&r.id&&!ids[r.id]&&borradas.indexOf(r.id)<0;});
+  return faltan.length>HOJA_MAX_FALTANTES;
+}
+function avisarHojaIncompleta(){
+  setSyncBar("La hoja de reservas parece incompleta. No se guardo nada para no borrar reservas. Avisa antes de seguir.","var(--dg)","var(--d)");
+}
 function registrarCambiosRsvp(list){
   var snap=ld(RSVP_SNAP_KEY,null);
   if(!Array.isArray(snap))return; // aun no se ha leido la hoja: no se registra nada para no pisarla
@@ -168,7 +182,8 @@ function registrarCambiosRsvp(list){
     localIds[r.id]=true;
     var s=snapMap[r.id];
     if(s&&JSON.stringify(s)===JSON.stringify(r))return;
-    if(!s||(s.updatedAt||"")===(r.updatedAt||""))r.updatedAt=now;
+    // El cambio siempre queda mas nuevo que lo que hay en la hoja, aunque la hoja traiga una hora adelantada
+    if(!s||(s.updatedAt||"")===(r.updatedAt||""))r.updatedAt=new Date(Math.max(Date.parse(now),rsvpStamp(s)+1000)).toISOString();
     ops.up[r.id]=JSON.parse(JSON.stringify(r));
     ops.del=ops.del.filter(function(id){return id!==r.id;});
   });
@@ -207,27 +222,26 @@ async function syncReservas(opts){
   if(opts.keepalive)return false; // al cerrar la app no se sube: los cambios quedan guardados para la siguiente vez
   if(!quiet)setSyncBar("Guardando cambios...","var(--ig)","var(--i)");
   try{
-    var ok=false,merged=null;
+    var ok=false,merged=null,incompleta=false;
     for(var attempt=0;attempt<SYNC_BACKOFF_MS.length;attempt++){
       if(attempt>0)await delay(SYNC_BACKOFF_MS[attempt-1]);
       var resp=await fetch(DB_URL+"?action=getAll");
       if(!resp.ok)continue;
       var all=await resp.json();
       if(!reservasRemotasValidas(all.reservas))continue;
+      // Nunca se escribe encima de una hoja incompleta
+      if(hojaIncompleta(all.reservas,ops)){incompleta=true;continue;}
+      incompleta=false;
       merged=applyRsvpOps(all.reservas,ops);
-      var usedChunks=false;
-      if(chunkSyncEnabled()&&merged.length>RSVP_CHUNK_SIZE){
-        var chunkRes=await sendReservasInChunks(merged,false);
-        if(chunkRes.ok){await delay(700);usedChunks=await backendReservasCoinciden(merged);}
-      }
-      if(!usedChunks){
-        var res=await sendSyncRequest("reservas",merged,false);
-        if(!res.ok)continue;
-        await delay(650);
-        if(!(await backendReservasCoinciden(merged)))continue;
-      }
+      // Un solo envio: el servidor reescribe la hoja completa en una sola operacion.
+      // (Antes se mandaba en paquetes de 12 y, si el celular pausaba la app a medias, la hoja quedaba incompleta.)
+      var res=await sendSyncRequest("reservas",merged,false);
+      if(!res.ok)continue;
+      await delay(650);
+      if(!(await backendReservasCoinciden(merged)))continue;
       ok=true;break;
     }
+    if(!ok&&incompleta){avisarHojaIncompleta();return false;}
     if(!ok)throw new Error("Verificacion remota fallida");
     // Quitar de pendientes solo lo que se subio; lo editado durante la subida se queda
     var ops2=getRsvpOps();
@@ -370,7 +384,12 @@ async function cargarSheets(){
   try{
     const r=await fetch(DB_URL+"?action=getAll");const all=await r.json();
     if(Array.isArray(all.departamentos)&&!hasPendingSync("deps_v6"))deps=all.departamentos.map(function(d){return normDep(d);});
-    if(reservasRemotasValidas(all.reservas)){
+    var hojaRota=false;
+    if(reservasRemotasValidas(all.reservas)&&hojaIncompleta(all.reservas,getRsvpOps())){
+      // La hoja trae muchas menos reservas que la ultima vez: no se toma como buena ni se sube nada
+      hojaRota=true;
+      avisarHojaIncompleta();
+    } else if(reservasRemotasValidas(all.reservas)){
       // La hoja manda; encima solo se aplican los cambios de este dispositivo que no se han subido
       var remotas=all.reservas.filter(reservaValida);
       setRsvpSnap(remotas);
@@ -387,7 +406,9 @@ async function cargarSheets(){
       var mk={deps_v6:deps,rsvp_v6:rsvps,egr_v6:egrs,apart_v6:aparts,usr_v6:usrs,tpl_v6:tpls,cfg_v6:cfg};
       try{localStorage.setItem(k,JSON.stringify(mk[k]));}catch(e){}
     });
-    if(Object.keys(getPendingSync()).length){
+    if(hojaRota){
+      avisarHojaIncompleta();
+    } else if(Object.keys(getPendingSync()).length){
       setSyncBar("Hay cambios pendientes por sincronizar en este dispositivo.","var(--wg)","var(--w)");
     } else if(bar)bar.style.display="none";
   }catch(e){
